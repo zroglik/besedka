@@ -1,0 +1,76 @@
+name: Build mod APK
+
+# Запускается вручную: вкладка Actions -> Build mod APK -> Run workflow
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android/sdk/ndk /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build ccache
+
+      - name: Prepare keys and signing
+        env:
+          TG_APP_ID: ${{ secrets.TG_APP_ID }}
+          TG_APP_HASH: ${{ secrets.TG_APP_HASH }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          if [ -z "$TG_APP_ID" ] || [ -z "$TG_APP_HASH" ]; then
+            echo "::error::Добавь секреты TG_APP_ID и TG_APP_HASH (Settings -> Secrets and variables -> Actions). Получить их можно на my.telegram.org"
+            exit 1
+          fi
+
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > TMessagesProj/config/extera.jks
+            STORE_PASS="$KEYSTORE_PASSWORD"
+            ALIAS="$KEY_ALIAS"
+          else
+            echo "::warning::Свой ключ подписи не задан, создаю временный. Такой APK нельзя поставить поверх предыдущей сборки без удаления приложения."
+            STORE_PASS="$(openssl rand -hex 16)"
+            ALIAS="mod"
+            rm -f TMessagesProj/config/extera.jks
+            keytool -genkeypair -keystore TMessagesProj/config/extera.jks \
+              -alias "$ALIAS" -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$STORE_PASS" -keypass "$STORE_PASS" -dname "CN=Telegram Mod"
+          fi
+
+          {
+            echo "APP_ID = $TG_APP_ID"
+            echo "APP_HASH = \"$TG_APP_HASH\""
+            echo "MAPS_V2_API = placeholder"
+            echo "SIGNING_KEY_PASSWORD = $STORE_PASS"
+            echo "SIGNING_KEY_ALIAS = $ALIAS"
+            echo "SIGNING_KEY_STORE_PASSWORD = $STORE_PASS"
+          } > API_KEYS
+
+      - name: Build arm64 release APK
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleArm64Release
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: telegram-mod-apk
+          path: TMessagesProj/build/outputs/apk/arm64/release/*.apk
+          if-no-files-found: error
